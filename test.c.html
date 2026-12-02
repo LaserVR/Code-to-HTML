@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+<title>sode2html</title>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body style="background-color:lightgrey;">
+<pre>
+<span class="comment">/* this is multi-line comment */</span>
+<span class="preprocess_dir">#define</span> X 10
+<span class="preprocess_dir">#endif</span>
+<span class="preprocess_dir">#include</span><span class="header_file">&lt;stdio.h&gt;</span>
+<span class="reserved_key1">int</span> a = <span class="numeric_constant">5</span>;
+<span class="reserved_key1">int</span> a = <span class="numeric_constant">5</span>;
+<span class="reserved_key1">char</span> a = <span class="ascii_char">'x'</span>;
+<span class="reserved_key1">char</span> b = <span class="ascii_char">'\n'</span>;
+<span class="reserved_key1">char</span> c = <span class="ascii_char">'\''</span>;
+<span class="reserved_key1">char</span> d = <span class="ascii_char">'\\'</span>;
+<span class="reserved_key1">char</span> e = 'x
+= <span class="string">"x"</span> ;
+= <span class="string">"\""</span> ;
+= <span class="string">"a\\b"</span> ;
+= <span class="string">"it's"</span> ;
+= "unclosed
+= <span class="string">"ok"</span> ;
+<span class="reserved_key1">unsigned</span> <span class="reserved_key1">int</span> x = <span class="numeric_constant">5</span> ;
+<span class="reserved_key2">return</span> x ;
+int_value = interval ;
+Count = _tmp ;
+<span class="reserved_key1">int</span> a = <span class="numeric_constant">10</span> ;
+<span class="reserved_key1">int</span> b = <span class="numeric_constant">0x1F</span> ;
+<span class="reserved_key1">float</span> c = <span class="numeric_constant">3.14</span> ;
+<span class="reserved_key1">char</span> d = <span class="ascii_char">'a'</span> + <span class="numeric_constant">5</span> ;
+<span class="reserved_key2">if</span> (a &lt; b &amp;&amp; c &gt; d) x = <span class="string">"a&lt;b"</span>;
+<span class="comment">/* x &gt; y */</span>
+</pre>
+</body>
+</html>

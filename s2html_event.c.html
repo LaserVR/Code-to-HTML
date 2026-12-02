@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+<title>sode2html</title>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body style="background-color:lightgrey;">
+<pre>
+
+<span class="preprocess_dir">#include</span> <span class="header_file">&lt;stdio.h&gt;</span>
+<span class="preprocess_dir">#include</span> <span class="header_file">&lt;string.h&gt;</span>
+<span class="preprocess_dir">#include</span> <span class="header_file">"s2html_event.h"</span>
+<span class="comment">//Predefined Size
+</span><span class="preprocess_dir">#define</span> SIZE_OF_SYMBOLS (sizeof(symbols))
+<span class="preprocess_dir">#define</span> SIZE_OF_OPERATORS (sizeof(operators))
+<span class="preprocess_dir">#define</span> WORD_BUFF_SIZE	100
+
+<span class="comment">/********** Internal states and event of parser **********/</span>
+<span class="reserved_key1">typedef</span> <span class="reserved_key1">enum</span>
+{
+	PSTATE_IDLE,
+	PSTATE_PREPROCESSOR_DIRECTIVE,
+	PSTATE_SUB_PREPROCESSOR_MAIN,
+	PSTATE_SUB_PREPROCESSOR_RESERVE_KEYWORD,
+	PSTATE_SUB_PREPROCESSOR_ASCII_CHAR,
+	PSTATE_HEADER_FILE,
+	PSTATE_RESERVE_KEYWORD,
+	PSTATE_NUMERIC_CONSTANT,
+	PSTATE_STRING,
+	PSTATE_SINGLE_LINE_COMMENT,
+	PSTATE_MULTI_LINE_COMMENT,
+	PSTATE_ASCII_CHAR
+}pstate_e;
+
+<span class="comment">/********** global variables **********/</span>
+
+<span class="comment">// parser state variable 
+</span><span class="reserved_key1">static</span> pstate_e state = PSTATE_IDLE;
+
+<span class="comment">// sub state is used only in preprocessor state 
+</span><span class="reserved_key1">static</span> pstate_e state_sub = PSTATE_SUB_PREPROCESSOR_MAIN;
+
+<span class="comment">//event variable to store event and related properties 
+</span><span class="reserved_key1">static</span> pevent_t pevent_data;
+<span class="reserved_key1">static</span> <span class="reserved_key1">int</span> event_data_idx=<span class="numeric_constant">0</span>;
+<span class="comment">//String word size
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">char</span> word[WORD_BUFF_SIZE];
+<span class="reserved_key1">static</span> <span class="reserved_key1">int</span> word_idx=<span class="numeric_constant">0</span>;
+
+<span class="reserved_key1">static</span> <span class="reserved_key1">int</span> directive_done = <span class="numeric_constant">0</span>;  <span class="comment">// 1 once the directive word (#include...) has been emitted 
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">int</span> is_include = <span class="numeric_constant">0</span>;      <span class="comment">// 1 if the directive word was "include" used for headers later
+</span>
+<span class="comment">//Reserve keywords lookup
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">char</span>* res_kwords_data[] = {<span class="string">"const"</span>, <span class="string">"volatile"</span>, <span class="string">"extern"</span>, <span class="string">"auto"</span>, <span class="string">"register"</span>,
+   						   <span class="string">"static"</span>, <span class="string">"signed"</span>, <span class="string">"unsigned"</span>, <span class="string">"short"</span>, <span class="string">"long"</span>, 
+						   <span class="string">"double"</span>, <span class="string">"char"</span>, <span class="string">"int"</span>, <span class="string">"float"</span>, <span class="string">"struct"</span>, 
+						   <span class="string">"union"</span>, <span class="string">"enum"</span>, <span class="string">"void"</span>, <span class="string">"typedef"</span>, <span class="string">""</span>
+						  };
+
+<span class="comment">//Other reserve keywords lookup
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">char</span>* res_kwords_non_data[] = {<span class="string">"goto"</span>, <span class="string">"return"</span>, <span class="string">"continue"</span>, <span class="string">"break"</span>, 
+							   <span class="string">"if"</span>, <span class="string">"else"</span>, <span class="string">"for"</span>, <span class="string">"while"</span>, <span class="string">"do"</span>, 
+							   <span class="string">"switch"</span>, <span class="string">"case"</span>, <span class="string">"default"</span>,<span class="string">"sizeof"</span>, <span class="string">""</span>
+							  };
+<span class="comment">//Operators and symbols lookup
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">char</span> operators[] = {<span class="ascii_char">'/'</span>, <span class="ascii_char">'+'</span>, <span class="ascii_char">'*'</span>, <span class="ascii_char">'-'</span>, <span class="ascii_char">'%'</span>, <span class="ascii_char">'='</span>, <span class="ascii_char">'&lt;'</span>, <span class="ascii_char">'&gt;'</span>, <span class="ascii_char">'~'</span>, <span class="ascii_char">'&amp;'</span>, <span class="ascii_char">','</span>, <span class="ascii_char">'!'</span>, <span class="ascii_char">'^'</span>, <span class="ascii_char">'|'</span>};
+<span class="reserved_key1">static</span> <span class="reserved_key1">char</span> symbols[] = {<span class="ascii_char">'('</span>, <span class="ascii_char">')'</span>, <span class="ascii_char">'{'</span>, <span class="ascii_char">'['</span>, <span class="ascii_char">':'</span>};
+
+<span class="comment">/********** state handlers **********/</span>
+pevent_t * pstate_idle_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_single_line_comment_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_multi_line_comment_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_numeric_constant_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_string_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_header_file_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_ascii_char_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_reserve_keyword_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_preprocessor_directive_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+pevent_t * pstate_sub_preprocessor_main_handler(FILE *fd, <span class="reserved_key1">int</span> ch);
+
+<span class="comment">/********** Utility functions **********/</span>
+
+<span class="comment">//function to check if given word is reserved key word
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">int</span> is_reserved_keyword(<span class="reserved_key1">char</span> *word)
+{
+	<span class="reserved_key1">int</span> idx = <span class="numeric_constant">0</span>;
+
+	<span class="comment">// search for data type reserved keyword
+</span>	<span class="reserved_key2">while</span>(*res_kwords_data[idx])
+	{
+		<span class="reserved_key2">if</span>(strcmp(res_kwords_data[idx++], word) == <span class="numeric_constant">0</span>)
+			<span class="reserved_key2">return</span> RES_KEYWORD_DATA;
+	}
+	idx = <span class="numeric_constant">0</span>; <span class="comment">// reset index
+</span>	<span class="comment">// search for non data type reserved key word
+</span>	<span class="reserved_key2">while</span>(*res_kwords_non_data[idx])
+	{
+		<span class="reserved_key2">if</span>(strcmp(res_kwords_non_data[idx++], word) == <span class="numeric_constant">0</span>)
+			<span class="reserved_key2">return</span> RES_KEYWORD_NON_DATA;
+	}
+
+	<span class="reserved_key2">return</span> <span class="numeric_constant">0</span>; <span class="comment">// word did not match, return false
+</span>}
+
+<span class="comment">//function to check symbols 
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">int</span> is_symbol(<span class="reserved_key1">char</span> c)
+{
+	<span class="reserved_key1">int</span> idx;
+	<span class="comment">//Search in symbols character array
+</span>	<span class="reserved_key2">for</span>(idx = <span class="numeric_constant">0</span>; idx &lt; SIZE_OF_SYMBOLS; idx++)
+	{
+		<span class="reserved_key2">if</span>(symbols[idx] == c)
+			<span class="reserved_key2">return</span> <span class="numeric_constant">1</span>;<span class="comment">//If found
+</span>	}
+	<span class="reserved_key2">return</span> <span class="numeric_constant">0</span>;<span class="comment">//If not found
+</span>}
+
+<span class="comment">//function to check operator
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">int</span> is_operator(<span class="reserved_key1">char</span> c)
+{
+	<span class="reserved_key1">int</span> idx;
+	<span class="reserved_key2">for</span>(idx = <span class="numeric_constant">0</span>; idx &lt; SIZE_OF_OPERATORS; idx++)
+	{
+		<span class="reserved_key2">if</span>(operators[idx] == c)
+			<span class="reserved_key2">return</span> <span class="numeric_constant">1</span>;<span class="comment">//If found
+</span>	}
+
+	<span class="reserved_key2">return</span> <span class="numeric_constant">0</span>;<span class="comment">//If not found
+</span>}
+
+ <span class="comment">//To set parser event
+</span><span class="reserved_key1">static</span> <span class="reserved_key1">void</span> set_parser_event(pstate_e s, pevent_e e)
+{
+	<span class="comment">//Add null at end of event_data
+</span>	pevent_data.data[event_data_idx] = <span class="ascii_char">'\0'</span>;
+	<span class="comment">//Store data length
+</span>	pevent_data.length = event_data_idx;
+	<span class="comment">//Reset index
+</span>	event_data_idx = <span class="numeric_constant">0</span>;
+	<span class="comment">//Set state and type
+</span>	state = s;
+	pevent_data.type = e;
+}
+
+
+<span class="comment">/************ Event functions **********/</span>
+
+<span class="comment">/* This function parses the source file and generate 
+ * event based on parsed characters and string
+ */</span>
+pevent_t *get_parser_event(FILE *fd)
+{
+	<span class="reserved_key1">int</span> ch, pre_ch;
+	<span class="comment">//Intitally NULL
+</span>	pevent_t *evptr = NULL;
+	<span class="comment">//Read char by char
+</span>	<span class="comment">//Switch to parser event after finding the parser state
+</span>	<span class="reserved_key2">while</span>((ch = fgetc(fd)) != EOF)
+	{
+		<span class="comment">//Return what the respective state handler returns
+</span>		<span class="reserved_key2">switch</span>(state)
+		{
+			<span class="reserved_key2">case</span> PSTATE_IDLE :
+				<span class="reserved_key2">if</span>((evptr = pstate_idle_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_SINGLE_LINE_COMMENT :
+				<span class="reserved_key2">if</span>((evptr = pstate_single_line_comment_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_MULTI_LINE_COMMENT :
+				<span class="reserved_key2">if</span>((evptr = pstate_multi_line_comment_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_PREPROCESSOR_DIRECTIVE :
+				<span class="reserved_key2">if</span>((evptr = pstate_preprocessor_directive_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_RESERVE_KEYWORD :
+				<span class="reserved_key2">if</span>((evptr = pstate_reserve_keyword_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_NUMERIC_CONSTANT :
+				<span class="reserved_key2">if</span>((evptr = pstate_numeric_constant_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_STRING :
+				<span class="reserved_key2">if</span>((evptr = pstate_string_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_HEADER_FILE :
+				<span class="reserved_key2">if</span>((evptr = pstate_header_file_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+			<span class="reserved_key2">case</span> PSTATE_ASCII_CHAR :
+				<span class="reserved_key2">if</span>((evptr = pstate_ascii_char_handler(fd, ch)) != NULL)
+					<span class="reserved_key2">return</span> evptr;
+				<span class="reserved_key2">break</span>;
+				<span class="comment">//Default at IDLE
+</span>			<span class="reserved_key2">default</span> : 
+				printf(<span class="string">"unknown state\n"</span>);
+				state = PSTATE_IDLE;
+				<span class="reserved_key2">break</span>;
+		}
+	}
+
+	<span class="comment">// end of file is reached, move back to idle state and set EOF event
+</span>	set_parser_event(PSTATE_IDLE, PEVENT_EOF);
+
+	<span class="reserved_key2">return</span> &amp;pevent_data; <span class="comment">// return final event
+</span>}
+
+
+<span class="comment">/********** IDLE state Handler **********
+ * Idle state handler identifies
+ ****************************************/</span>
+
+pevent_t * pstate_idle_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="reserved_key1">int</span> pre_ch;
+	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\''</span> : <span class="comment">// begining of ASCII char 
+</span>				<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">// we have regular exp in buffer first process that
+</span>				{
+					ungetc(ch,fd);<span class="comment">//Unget the '
+</span>					<span class="comment">//Set parser event to regular exp
+</span>					set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+					<span class="comment">//return 
+</span>					<span class="reserved_key2">return</span> &amp;pevent_data;
+				}
+				<span class="reserved_key2">else</span>  
+				{
+					<span class="comment">//Set state as ASCII Char and append data to pevent_data.data
+</span>					state = PSTATE_ASCII_CHAR;
+					pevent_data.data[event_data_idx++] = ch;
+				}
+		<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">case</span> <span class="ascii_char">'/'</span> :
+			pre_ch = ch;
+			<span class="reserved_key2">if</span>((ch = fgetc(fd)) == <span class="ascii_char">'*'</span>) <span class="comment">// multi line comment
+</span>			{
+				<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">// we have regular exp in buffer first process that
+</span>				{
+					fseek(fd, -<span class="numeric_constant">2L</span>, SEEK_CUR); <span class="comment">// unget chars
+</span>					set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+					<span class="reserved_key2">return</span> &amp;pevent_data;
+				}
+				<span class="reserved_key2">else</span> <span class="comment">//	multi line comment begin 
+</span>				{
+					 <span class="comment">//Set state and append data
+</span>					state = PSTATE_MULTI_LINE_COMMENT;
+					pevent_data.data[event_data_idx++] = pre_ch;
+					pevent_data.data[event_data_idx++] = ch;
+				}
+			}
+			<span class="reserved_key2">else</span> <span class="reserved_key2">if</span>(ch == <span class="ascii_char">'/'</span>) <span class="comment">// single line comment
+</span>			{
+				<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">// we have regular exp in buffer first process that
+</span>				{
+					fseek(fd, -<span class="numeric_constant">2L</span>, SEEK_CUR); <span class="comment">// unget chars
+</span>					set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+					<span class="reserved_key2">return</span> &amp;pevent_data;
+				}
+				<span class="reserved_key2">else</span> <span class="comment">//	single line comment begin
+</span>				{
+					<span class="comment">//Set state and append data
+</span>					state = PSTATE_SINGLE_LINE_COMMENT;
+					pevent_data.data[event_data_idx++] = pre_ch;
+					pevent_data.data[event_data_idx++] = ch;
+				}
+			}
+			<span class="reserved_key2">else</span> <span class="comment">// it is regular exp
+</span>			{
+				pevent_data.data[event_data_idx++] = pre_ch;
+				pevent_data.data[event_data_idx++] = ch;
+			}
+			<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">case</span> <span class="ascii_char">'#'</span> :
+				<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">// we have regular exp in buffer first process then
+</span>				{
+					ungetc(ch,fd);
+					set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+					<span class="reserved_key2">return</span> &amp;pevent_data;
+				}
+				<span class="reserved_key2">else</span>
+				{
+					<span class="comment">//Set state as preprocessor directive and sub state as main for # part
+</span>					state = PSTATE_PREPROCESSOR_DIRECTIVE;
+					state_sub = PSTATE_SUB_PREPROCESSOR_MAIN;
+					<span class="comment">//Reset word_idx,directive done and is_include and append data 
+</span>					word_idx =<span class="numeric_constant">0</span>;
+					directive_done=<span class="numeric_constant">0</span>;
+					is_include = <span class="numeric_constant">0</span>;
+					pevent_data.data[event_data_idx++] = ch;
+				}
+			<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\"'</span> :
+			<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">// we have regular exp in buffer first process that
+</span>			{
+				ungetc(ch,fd);
+				set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+				<span class="reserved_key2">return</span> &amp;pevent_data;
+			}
+			<span class="reserved_key2">else</span>  
+			{
+				<span class="comment">//Set state and append data
+</span>				state = PSTATE_STRING;
+				pevent_data.data[event_data_idx++] = ch;
+			}
+			<span class="reserved_key2">break</span>;
+
+		<span class="reserved_key2">case</span> <span class="ascii_char">'0'</span> ... <span class="ascii_char">'9'</span> : <span class="comment">// detect numeric constant
+</span>			<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">// we have regular exp in buffer first process that
+</span>			{
+				ungetc(ch,fd);
+				set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+				<span class="reserved_key2">return</span> &amp;pevent_data;
+			}
+			<span class="reserved_key2">else</span>  
+			{<span class="comment">//Set state and append data
+</span>				state = PSTATE_NUMERIC_CONSTANT;
+				pevent_data.data[event_data_idx++] = ch;
+			}
+			<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">case</span> <span class="ascii_char">'A'</span>...<span class="ascii_char">'Z'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'_'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'a'</span> ... <span class="ascii_char">'z'</span> : <span class="comment">// could be reserved key word
+</span>			<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">// we have regular exp in buffer first process that
+</span>			{
+				ungetc(ch,fd);
+				set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+				<span class="reserved_key2">return</span> &amp;pevent_data;
+			}
+			<span class="reserved_key2">else</span>  
+			{
+				state = PSTATE_RESERVE_KEYWORD;
+				pevent_data.data[event_data_idx++] = ch;
+				word[word_idx++]=ch;
+			}
+			<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">default</span> : <span class="comment">// Assuming common text starts by default.
+</span>			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">break</span>;
+	}
+
+	<span class="reserved_key2">return</span> NULL;
+}
+<span class="comment">//To handle #include #define 
+</span>pevent_t * pstate_preprocessor_directive_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="comment">//Here we have a sub states to handle the preprocessor main and the file name
+</span>	<span class="reserved_key1">int</span> tch;
+	<span class="reserved_key2">switch</span>(state_sub)
+	{
+		<span class="reserved_key2">case</span> PSTATE_SUB_PREPROCESSOR_MAIN :
+			<span class="reserved_key2">return</span> pstate_sub_preprocessor_main_handler(fd, ch);
+		<span class="reserved_key2">case</span> PSTATE_SUB_PREPROCESSOR_RESERVE_KEYWORD :
+			<span class="reserved_key2">return</span> pstate_reserve_keyword_handler(fd, ch);
+		<span class="reserved_key2">case</span> PSTATE_SUB_PREPROCESSOR_ASCII_CHAR :
+			<span class="reserved_key2">return</span> pstate_ascii_char_handler(fd, ch);
+		<span class="reserved_key2">default</span> :
+				printf(<span class="string">"unknown state\n"</span>);
+				state = PSTATE_IDLE;
+	}
+
+	<span class="reserved_key2">return</span> NULL;
+}
+pevent_t * pstate_sub_preprocessor_main_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="reserved_key1">int</span> next;
+
+	<span class="reserved_key2">if</span>(!directive_done)
+	{
+		<span class="comment">// still reading the directive word; '#' is already in the buffer
+</span>		<span class="reserved_key2">if</span>((ch &gt;= <span class="ascii_char">'a'</span> &amp;&amp; ch &lt;= <span class="ascii_char">'z'</span>) || (ch &gt;= <span class="ascii_char">'A'</span> &amp;&amp; ch &lt;= <span class="ascii_char">'Z'</span>))
+		{
+			<span class="comment">//Append data while checking buffer size
+</span>			<span class="reserved_key2">if</span>(word_idx &lt; WORD_BUFF_SIZE - <span class="numeric_constant">1</span> &amp;&amp; event_data_idx &lt; PEVENT_DATA_SIZE - <span class="numeric_constant">1</span>)
+			{
+				pevent_data.data[event_data_idx++] = ch;
+				word[word_idx++] = ch;
+			}
+			<span class="reserved_key2">return</span> NULL;
+		}
+
+		<span class="comment">//word ended: remember what it was, then emit it
+</span>		word[word_idx] = <span class="ascii_char">'\0'</span>;
+		word_idx = <span class="numeric_constant">0</span>;
+		<span class="comment">//Check if word is include
+</span>		is_include = (strcmp(word, <span class="string">"include"</span>) == <span class="numeric_constant">0</span>);
+	   <span class="comment">//Set directive_done
+</span>		directive_done = <span class="numeric_constant">1</span>;
+		ungetc(ch, fd);
+		<span class="comment">//Set parser state and event
+</span>		set_parser_event(PSTATE_PREPROCESSOR_DIRECTIVE, PEVENT_PREPROCESSOR_DIRECTIVE);
+		<span class="reserved_key2">return</span> &amp;pevent_data;
+	}
+
+	<span class="comment">//rest of the directive line
+</span>	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\n'</span>:
+			ungetc(ch, fd);
+			<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">//flush pending text, stay in the directive
+</span>			{
+				set_parser_event(PSTATE_PREPROCESSOR_DIRECTIVE, PEVENT_REGULAR_EXP);
+				<span class="reserved_key2">return</span> &amp;pevent_data;
+			}
+			<span class="comment">//nothing pending: the line is over
+</span>			directive_done = <span class="numeric_constant">0</span>;
+			is_include = <span class="numeric_constant">0</span>;
+			state = PSTATE_IDLE;
+			<span class="reserved_key2">return</span> NULL;
+
+		<span class="reserved_key2">case</span> <span class="ascii_char">'&lt;'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\"'</span>:
+			<span class="reserved_key2">if</span>(!is_include) <span class="comment">//not an include: ordinary character
+</span>			{
+				pevent_data.data[event_data_idx++] = ch;
+				<span class="reserved_key2">break</span>;
+			}
+			<span class="reserved_key2">if</span>(event_data_idx) <span class="comment">//flush pending whitespace first
+</span>			{
+				ungetc(ch, fd);
+				set_parser_event(PSTATE_PREPROCESSOR_DIRECTIVE, PEVENT_REGULAR_EXP);
+				<span class="reserved_key2">return</span> &amp;pevent_data;
+			}
+			state = PSTATE_HEADER_FILE;
+			is_include = <span class="numeric_constant">0</span>; <span class="comment">// only the first header on the line
+</span>			<span class="reserved_key2">if</span>(ch == <span class="ascii_char">'&lt;'</span>)
+				pevent_data.property = STD_HEADER_FILE;
+			<span class="reserved_key2">else</span>
+			{
+				pevent_data.property = USER_HEADER_FILE;
+				pevent_data.data[event_data_idx++] = ch; <span class="comment">// keep the opening quote 
+</span>			}
+			<span class="reserved_key2">return</span> NULL;
+
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\\'</span>: <span class="comment">// line continuation: keep the next char, even a newline 
+</span>			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">if</span>((next = fgetc(fd)) != EOF)
+				pevent_data.data[event_data_idx++] = next;
+			<span class="reserved_key2">break</span>;
+
+		<span class="reserved_key2">default</span>:
+			<span class="comment">//Append characters
+</span>			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">break</span>;
+	}
+
+	<span class="comment">// buffer nearly full: flush so it can't overflow 
+</span>	<span class="reserved_key2">if</span>(event_data_idx &gt;= PEVENT_DATA_SIZE - <span class="numeric_constant">2</span>)
+	{
+		set_parser_event(PSTATE_PREPROCESSOR_DIRECTIVE, PEVENT_REGULAR_EXP);
+		<span class="reserved_key2">return</span> &amp;pevent_data;
+	}
+
+	<span class="reserved_key2">return</span> NULL;
+}
+pevent_t * pstate_header_file_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="comment">//decide which character closes the header
+</span>	<span class="reserved_key1">char</span> end = (pevent_data.property == STD_HEADER_FILE) ? <span class="ascii_char">'&gt;'</span> : <span class="ascii_char">'\"'</span>;
+	<span class="comment">//closing delimiter found: the header name is complete
+</span>	<span class="reserved_key2">if</span>(ch == end)
+	{
+		<span class="comment">//Keep the closing quote in the data
+</span>		<span class="reserved_key2">if</span>(pevent_data.property == USER_HEADER_FILE)
+			pevent_data.data[event_data_idx++] = ch;  <span class="comment">//keep closing quote
+</span>		<span class="comment">//Give the token but dont leave preprocessor directive
+</span>		set_parser_event(PSTATE_PREPROCESSOR_DIRECTIVE, PEVENT_HEADER_FILE);
+		<span class="reserved_key2">return</span> &amp;pevent_data;
+	}
+	<span class="reserved_key2">if</span>(ch == <span class="ascii_char">'\n'</span>)        <span class="comment">//unclosed: emit as plain text, let the line end 
+</span>	{
+		ungetc(ch, fd);
+		pevent_data.property = <span class="numeric_constant">0</span>;
+		<span class="comment">//Display as plain text
+</span>		set_parser_event(PSTATE_PREPROCESSOR_DIRECTIVE, PEVENT_REGULAR_EXP);
+		<span class="reserved_key2">return</span> &amp;pevent_data;
+	}
+	<span class="comment">//Check data bounds
+</span>	<span class="reserved_key2">if</span>(event_data_idx &lt; PEVENT_DATA_SIZE - <span class="numeric_constant">1</span>)
+		pevent_data.data[event_data_idx++] = ch;
+	<span class="reserved_key2">return</span> NULL;
+}
+pevent_t * pstate_reserve_keyword_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="comment">/*switch case here to store words
+	 * return event data at the end of event
+	 * else return NULL
+	 */</span>
+	<span class="comment">//Collect reserved keyword return value
+</span>	<span class="reserved_key1">int</span> kw;
+	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="comment">//Get alpha num value or underscore
+</span>		<span class="reserved_key2">case</span> <span class="ascii_char">'A'</span>...<span class="ascii_char">'Z'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'a'</span>...<span class="ascii_char">'z'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'0'</span>...<span class="ascii_char">'9'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'_'</span>:
+			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">if</span>(word_idx&lt;WORD_BUFF_SIZE)
+				word[word_idx++]=ch;
+		<span class="reserved_key2">break</span>;
+		<span class="comment">//else end word
+</span>		<span class="reserved_key2">default</span> :  
+			ungetc(ch, fd);
+			word[word_idx]=<span class="ascii_char">'\0'</span>;
+			word_idx=<span class="numeric_constant">0</span>;
+			<span class="comment">//printf("word=[%s]\n", word);
+</span>			kw =is_reserved_keyword(word);
+			<span class="comment">//Check if it is reserve keyword or not and assign state accordingly
+</span>			<span class="reserved_key2">if</span>(kw)
+			{
+				pevent_data.property=kw;
+				set_parser_event(PSTATE_IDLE,PEVENT_RESERVE_KEYWORD);
+			}
+			<span class="reserved_key2">else</span>
+			{
+				set_parser_event(PSTATE_IDLE,PEVENT_REGULAR_EXP);
+				pevent_data.property=kw;
+			}
+		<span class="reserved_key2">return</span> &amp;pevent_data;
+	}
+	<span class="reserved_key2">return</span> NULL;
+}
+pevent_t * pstate_numeric_constant_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="comment">/* Switch case here to store digits
+	 * return event data at the end of event
+	 * else return NULL
+	 */</span>
+	<span class="comment">//Numeric constant
+</span>	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="reserved_key2">case</span> <span class="ascii_char">'A'</span>...<span class="ascii_char">'F'</span>:
+		<span class="comment">//case 'a'...'f':
+</span>		<span class="comment">//case 'u':
+</span>		<span class="comment">//case 'l':
+</span>		<span class="reserved_key2">case</span> <span class="ascii_char">'x'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'X'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'U'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'L'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'0'</span>...<span class="ascii_char">'9'</span>:
+		<span class="reserved_key2">case</span> <span class="ascii_char">'.'</span>:
+		<span class="comment">//Append number or symbol
+</span>			pevent_data.data[event_data_idx++] = ch;
+		<span class="reserved_key2">break</span>;
+		<span class="comment">//else go to idle state
+</span>		<span class="reserved_key2">default</span> :  
+			ungetc(ch, fd);
+			set_parser_event(PSTATE_IDLE,PEVENT_NUMERIC_CONSTANT);
+			<span class="reserved_key2">return</span> &amp;pevent_data;
+	}
+	<span class="reserved_key2">return</span> NULL;
+}
+pevent_t * pstate_string_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="comment">/* A switch case here to store string
+	 * return event data at the end of event
+	 * else return NULL
+	 */</span>
+	<span class="comment">//Store previous character also
+</span>	<span class="reserved_key1">int</span> pre_ch;
+	pre_ch=ch;
+	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="comment">//For backslash
+</span>		<span class="reserved_key2">case</span> <span class="ascii_char">'\\'</span>:
+			<span class="reserved_key2">if</span>((ch=fgetc(fd))!=EOF)
+			{
+				<span class="comment">//Store it
+</span>				pevent_data.data[event_data_idx++] = pre_ch;
+				pevent_data.data[event_data_idx++] = ch;
+			}	
+		<span class="reserved_key2">break</span>;
+		<span class="comment">//If " string ends
+</span>		<span class="reserved_key2">case</span> <span class="ascii_char">'\"'</span> : 
+			pevent_data.data[event_data_idx++] = ch;
+			set_parser_event(PSTATE_IDLE, PEVENT_STRING);
+			<span class="reserved_key2">return</span> &amp;pevent_data;
+		<span class="comment">//if \n string ends and set to regular expression
+</span>		<span class="reserved_key2">case</span> <span class="ascii_char">'\n'</span> :
+			ungetc(ch, fd);
+			set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+			<span class="reserved_key2">return</span> &amp;pevent_data;
+		<span class="comment">//Append other characters
+</span>		<span class="reserved_key2">default</span> : 
+			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">break</span>;
+	}
+
+	<span class="reserved_key2">return</span> NULL;
+
+}
+
+pevent_t * pstate_single_line_comment_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="comment">//Get single line comments
+</span>	<span class="reserved_key1">int</span> pre_ch;
+	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\n'</span> : <span class="comment">// single line comment ends here 
+</span>			pre_ch = ch;
+			pevent_data.data[event_data_idx++] = ch;
+			set_parser_event(PSTATE_IDLE, PEVENT_SINGLE_LINE_COMMENT);
+			<span class="reserved_key2">return</span> &amp;pevent_data;
+		<span class="reserved_key2">default</span> :  <span class="comment">// collect single line comment chars
+</span>			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">break</span>;
+	}
+
+	<span class="reserved_key2">return</span> NULL;
+}
+pevent_t * pstate_multi_line_comment_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="reserved_key1">int</span> pre_ch;
+	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="reserved_key2">case</span> <span class="ascii_char">'*'</span> :<span class="comment">// comment might end here 
+</span>			pre_ch = ch;
+			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">if</span>((ch = fgetc(fd)) == <span class="ascii_char">'/'</span>)
+			{
+				pre_ch = ch;
+				pevent_data.data[event_data_idx++] = ch;
+				set_parser_event(PSTATE_IDLE, PEVENT_MULTI_LINE_COMMENT);
+				<span class="reserved_key2">return</span> &amp;pevent_data;
+			}
+			<span class="reserved_key2">else</span> <span class="comment">// multi line comment string still continued
+</span>			{
+				pevent_data.data[event_data_idx++] = ch;
+			}
+			<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">case</span> <span class="ascii_char">'/'</span> :
+			<span class="comment">// go back by two steps and read previous char
+</span>			fseek(fd, -<span class="numeric_constant">2L</span>, SEEK_CUR); <span class="comment">// move two steps back
+</span>			pre_ch = fgetc(fd); <span class="comment">// read a char
+</span>			fgetc(fd); <span class="comment">// to come back to current offset
+</span>
+			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">if</span>(pre_ch == <span class="ascii_char">'*'</span>)
+			{
+				set_parser_event(PSTATE_IDLE, PEVENT_MULTI_LINE_COMMENT);
+				<span class="reserved_key2">return</span> &amp;pevent_data;
+			}
+			<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">default</span> :  <span class="comment">// collect multi-line comment chars
+</span>			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">break</span>;
+	}
+
+	<span class="reserved_key2">return</span> NULL;
+}
+pevent_t * pstate_ascii_char_handler(FILE *fd, <span class="reserved_key1">int</span> ch)
+{
+	<span class="comment">/* Switch case here to store ASCII chars
+	  return event data at the end of event
+	  else return NULL
+	 */</span>
+	<span class="reserved_key1">int</span> pre_ch;
+	pre_ch=ch;
+	<span class="reserved_key2">switch</span>(ch)
+	{
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\\'</span>:
+		<span class="comment">//Store backslash
+</span>			<span class="reserved_key2">if</span>((ch=fgetc(fd))!=EOF)
+			{
+				pevent_data.data[event_data_idx++] = pre_ch;
+				pevent_data.data[event_data_idx++] = ch;
+			}	
+		<span class="reserved_key2">break</span>;
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\''</span> : 
+		<span class="comment">//ASCII Char ends
+</span>			pevent_data.data[event_data_idx++] = ch;
+			set_parser_event(PSTATE_IDLE, PEVENT_ASCII_CHAR);
+			<span class="reserved_key2">return</span> &amp;pevent_data;
+		<span class="reserved_key2">case</span> <span class="ascii_char">'\n'</span> :
+		<span class="comment">//If \n go to idle state
+</span>			ungetc(ch, fd);
+			set_parser_event(PSTATE_IDLE, PEVENT_REGULAR_EXP);
+			<span class="reserved_key2">return</span> &amp;pevent_data;
+		<span class="reserved_key2">default</span> : 
+		<span class="comment">//Store the characters
+</span>			pevent_data.data[event_data_idx++] = ch;
+			<span class="reserved_key2">break</span>;
+	}
+
+	<span class="reserved_key2">return</span> NULL;
+
+}
+</pre>
+</body>
+</html>
